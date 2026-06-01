@@ -40,31 +40,49 @@ const Parser = struct {
     }
 
     fn parse(self: *@This()) !void {
-        const id = self.reader.takeStruct(Identifier, .big) catch |err| switch (err) {
+        const tlv = self.parseTLV() catch |err| switch (err) {
             error.EndOfStream => return,
             else => |e| return e,
         };
-        const len = try self.reader.takeByte();
-        const raw_len: []const u8 = if (len & 0x80 == 0x80) try self.reader.take(len & 0x7f) else &[_]u8{len};
-        var actual_len: u64 = 0;
-
-        for (raw_len, 0..) |byte, i| {
-            actual_len |= @as(u64, byte) << @intCast((raw_len.len - i - 1) * 8);
-        }
-
-        const value = if (id.constructed == 1 or id.class == .context_specific) try self.reader.peek(actual_len) else try self.reader.take(actual_len);
-
-        const tlv: TLV = .{ .tag = id, .len = actual_len, .value = value };
-
         try self.items.append(self.allocator, tlv);
         try self.parse();
     }
 
-    fn getActualLen(self: @This(), len: u8, T: anytype) @TypeOf(T) {
-        switch (@TypeOf(T)) {
-            u8 => return len,
-            _ => return std.mem.nativeToBig(T, std.mem.bytesToValue(T, try self.reader.take(len & 0x7f))),
+    fn parseTLV(self: *@This()) !TLV {
+        const id = try self.parseIdentifier();
+        const len = try self.parseLen();
+        const value = if (id.constructed or id.class == .context_specific) try self.reader.peek(len) else try self.reader.take(len);
+
+        return .{ .id = id, .len = len, .value = value };
+    }
+
+    fn parseLen(self: *@This()) !u64 {
+        const maybe_len = try self.reader.takeByte();
+        const raw_len: []const u8 = if (maybe_len & 0x80 == 0x80) try self.reader.take(maybe_len & 0x7f) else &[_]u8{maybe_len};
+
+        return toU64(raw_len);
+    }
+
+    fn parseIdentifier(self: *@This()) !Identifier {
+        const maybe_id = try self.reader.takeByte();
+        const class: u2 = @intCast(maybe_id >> 6);
+        const constructed: u1 = @intCast((maybe_id & 0x3f) >> 5);
+
+        var tag: u64 = 0;
+        if (maybe_id & 0x1f == 0x1f) {
+            while (true) {
+                const octet = try self.reader.takeByte();
+                tag += octet & 0x7f;
+                if (octet & 0x80 != 0x80) break;
+            }
+        } else {
+            tag = @intCast(maybe_id & 0x1f);
         }
+        return Identifier{
+            .class = @enumFromInt(class),
+            .constructed = if (constructed == 1) true else false,
+            .tag = @enumFromInt(tag),
+        };
     }
 
     fn getTLVList(self: *@This()) std.ArrayList(TLV) {
@@ -72,12 +90,21 @@ const Parser = struct {
     }
 };
 
-const Identifier = packed struct {
-    tag: Tag,
-    constructed: u1,
-    class: Class,
+fn toU64(bytes: []const u8) u64 {
+    var len: u64 = 0;
+    for (bytes, 0..) |byte, i| {
+        len |= @as(u64, byte) << @intCast((bytes.len - i - 1) * 8);
+    }
 
-    const Tag = enum(u5) {
+    return len;
+}
+
+const Identifier = struct {
+    class: Class,
+    constructed: bool,
+    tag: Tag,
+
+    const Tag = enum(u64) {
         reserved1,
         boolean,
         integer,
@@ -110,6 +137,12 @@ const Identifier = packed struct {
         ch_str10,
         ch_str11,
         date,
+        time_of_day,
+        date_time,
+        duration,
+        inter_oid,
+        relative_inter_oid,
+        _,
     };
 
     const Class = enum(u2) {
@@ -121,7 +154,7 @@ const Identifier = packed struct {
 };
 
 const TLV = struct {
-    tag: Identifier,
+    id: Identifier,
     len: u64,
     value: []u8,
 };
@@ -142,18 +175,17 @@ pub fn main(init: std.process.Init) !void {
     defer parser.deinit();
 
     try socket.send(init.io, &destination, packet);
-    std.debug.print("sent: {x}\n", .{packet});
 
     try parser.parse();
     var tlv_list = parser.getTLVList();
 
+    std.debug.print("sent:\n", .{});
     for (tlv_list.items) |tlv| {
-        std.debug.print("{any}\n", .{tlv});
+        if (!tlv.id.constructed) std.debug.print("{any}\n", .{tlv});
     }
 
     var buffer: [4096]u8 = undefined;
     const message = try socket.receive(init.io, &buffer);
-    std.debug.print("\n\nreceived: {x}\n", .{message.data});
 
     var resp_parser = try Parser.init(init.gpa, message.data);
     defer resp_parser.deinit();
@@ -161,8 +193,9 @@ pub fn main(init: std.process.Init) !void {
 
     tlv_list = resp_parser.getTLVList();
 
+    std.debug.print("\nreceived:\n", .{});
     for (tlv_list.items) |tlv| {
-        std.debug.print("{any}\n", .{tlv});
-        if (tlv.tag.tag == .octetstring) std.debug.print("{s}\n", .{tlv.value});
+        if (!tlv.id.constructed) std.debug.print("{any}\n", .{tlv});
+        if (tlv.id.tag == .octetstring) std.debug.print("{s}\n", .{tlv.value});
     }
 }
