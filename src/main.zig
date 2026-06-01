@@ -1,28 +1,5 @@
 const std = @import("std");
 
-// RFC1157-SNMP DEFINITIONS ::= BEGIN
-//
-//  IMPORTS
-//       ObjectName, ObjectSyntax, NetworkAddress, IpAddress, TimeTicks
-//               FROM RFC1155-SMI;
-//
-//
-//  -- top-level message
-//
-//          Message ::=
-//                  SEQUENCE {
-//                       version        -- version-1 for this RFC
-//                          INTEGER {
-//                              version-1(0)
-//                          },
-//
-//                      community      -- community name
-//                          OCTET STRING,
-//
-//                      data           -- e.g., PDUs if trivial
-//                          ANY        -- authentication is being used
-//                  }
-
 const Parser = struct {
     allocator: std.mem.Allocator,
     buffer: []u8,
